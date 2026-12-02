@@ -32,6 +32,7 @@ public class explosionstep {
     private static final double LIQUID_ABSORPTION_FRACTION = 0.20;
     private static final double LIQUID_DESTRUCTION_THRESHOLD = 100.0;
     private static final double LIQUID_DIRECTION_FACTOR = 0.5;
+    private static final double MIN_BLOCK_UPDATE_ENERGY = 0.1;
 
     private static final int DIRECTIONS = 26;
 
@@ -2023,9 +2024,13 @@ public class explosionstep {
             }
         }
     }
-
     private void emitCellUpdate(WaveBucket bucket, int cell) {
         if (worldUpdateSink == null || processedUpdateType == null) {
+            return;
+        }
+
+        if (processedUpdateType == WorldUpdateType.SOLID_OR_LIQUID
+                && bucket.energy[cell] < MIN_BLOCK_UPDATE_ENERGY) {
             return;
         }
 

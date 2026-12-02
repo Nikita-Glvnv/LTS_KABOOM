@@ -37,7 +37,7 @@ public class DestroyApplyManager {
     private static final long MAX_WORLD_UPDATE_NANOS = 2_000_000L;
 
     private static final double MAX_IGNITION_CHANCE = 0.25;
-    private static final double IGNITION_ENERGY_SCALE = 100.0;
+    private static final double IGNITION_ENERGY_SCALE = 1.0;
 
     private final BlockingQueue<DamageRequest> damageQueue =
             new ArrayBlockingQueue<>(MAX_DAMAGE_REQUESTS);
