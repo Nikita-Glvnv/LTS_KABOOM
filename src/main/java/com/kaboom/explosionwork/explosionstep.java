@@ -20,9 +20,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class explosionstep {
     private static final double MIN_ACTIVE_ENERGY = 1e-5;
-    private static final double AIR_ATTENUATION = 0.15;
-    private static final double WEAK_WAVE_ENERGY_SCALE = 10.0;
-    private static final double WEAK_WAVE_FADE_SCALE = 0.1;
+    private static final double AIR_ATTENUATION = 0.01;
     private static final double LOBE_POWER = 2.2;
     private static final double DIRECTION_MEMORY = 0.6;
     private static final double MAX_REFLECTION = 0.40;
@@ -51,6 +49,13 @@ public class explosionstep {
 
     private static final double[] LENGTH = {
             0.0, 1.0, Math.sqrt(2.0), Math.sqrt(3.0)
+    };
+
+    private static final double[] AIR_TRANSMISSION = {
+            1.0,
+            Math.exp(-AIR_ATTENUATION * LENGTH[1]),
+            Math.exp(-AIR_ATTENUATION * LENGTH[2]),
+            Math.exp(-AIR_ATTENUATION * LENGTH[3])
     };
 
     private static final int[] AX = {1, -1, 0, 0, 0, 0};
@@ -1120,11 +1125,7 @@ public class explosionstep {
         }
 
 // Затухание на минимальном расстоянии.
-        double attenuation = attenuationEnergy(available);
-
-        double axial = available * Math.exp(
-                -AIR_ATTENUATION * LENGTH[1] / attenuation
-        );
+        double axial = available * AIR_TRANSMISSION[1];
 
 // Даже максимальная возможная передача
 // не достигает минимальной активной энергии.
@@ -1204,13 +1205,8 @@ public class explosionstep {
 
         // Затухание рассчитывается лишь для трёх расстояний.
 
-        double face = available * Math.exp(
-                -AIR_ATTENUATION * LENGTH[2] / attenuation
-        );
-
-        double space = available * Math.exp(
-                -AIR_ATTENUATION * LENGTH[3] / attenuation
-        );
+        double face = available * AIR_TRANSMISSION[2];
+        double space = available * AIR_TRANSMISSION[3];
 
 // Определяем, сопротивления каких соседей
 // действительно понадобятся.
@@ -1775,17 +1771,6 @@ public class explosionstep {
                 && y < cachedAirRegion.y + size - 1
                 && z > cachedAirRegion.z
                 && z < cachedAirRegion.z + size - 1;
-    }
-
-    private static double attenuationEnergy(double energy) {
-        double e2 = energy * energy;
-
-        return energy
-                + WEAK_WAVE_ENERGY_SCALE
-                * WEAK_WAVE_ENERGY_SCALE * e2
-                / ((energy + WEAK_WAVE_ENERGY_SCALE)
-                * (e2 + WEAK_WAVE_FADE_SCALE
-                * WEAK_WAVE_FADE_SCALE));
     }
 
     private void processMacroCubes(
