@@ -16,13 +16,9 @@ public class AdaptiveCube {
     private double culledEnergy;
 
     private static final double MIN_ACTIVE_ENERGY = 1e-5;
-    private static final double AIR_ATTENUATION = 0.15;
+    private static final double AIR_ATTENUATION =
+            explosionstep.AIR_ATTENUATION;
     private static final double LOBE_POWER = 2.2;
-    private static final double SPREAD_FACTOR = 19.0;
-    private static final int ATTENUATION_SAMPLES = 8;
-    // Fixed midpoint-quadrature positions: SPREAD_FACTOR * ((i + 0.5) / N)^2.
-    // The same values were previously recalculated for every ray.
-    private static final double[] ATTENUATION_FACTORS = createAttenuationFactors();
     private static final double GOLDEN_ANGLE = Math.PI * (3.0 - Math.sqrt(5.0));
     private static final double[][][] DIRECTIONS = createDirections();
     private static final GeometryTable[] GEOMETRY_TABLES = createGeometryTables();
@@ -196,17 +192,15 @@ public class AdaptiveCube {
         diagnostics.receivedEnergy += e;
     }
 
-    // Shared, immutable geometry rows. They are built only for entry cells that
-    // actually receive energy. No WorldServer or per-packet data is cached.
     private static final class GeometryRow {
-        // Per direction: distance, spread for zero timeVariance, w00, w01, w10, w11.
         final double[] values;
-        // Four face slots per direction, before thresholding and duplicate merging.
         final short[] slots;
+        final double[] transmission;
 
         GeometryRow(int count) {
             values = new double[6 * count];
             slots = new short[4 * count];
+            transmission = new double[count];
         }
     }
 
@@ -249,6 +243,7 @@ public class AdaptiveCube {
                 if (!Double.isFinite(distance) || distance <= 0.0) continue;
 
                 row.values[data] = distance;
+                row.transmission[i] = sectorTransmittance(distance);
                 row.values[data + 1] = Math.sqrt(2.0 * Math.max(0.0, .06 * distance));
                 double hx = ox + ux * distance;
                 double hy = oy + uy * distance;
@@ -317,20 +312,25 @@ public class AdaptiveCube {
         GeometryRow geometry = geometryTable.get(packet.localOrigin);
         diagnostics.origins++;
         diagnostics.directions += count;
+        double normalizedEnergy = packet.energy / totalWeight;
         for (int i = 0; i < count; i++) {
-            double energy = packet.energy * weights[i] / totalWeight;
+            double energy = normalizedEnergy * weights[i];
             if (energy < MIN_ACTIVE_ENERGY) continue;
             int data = 6 * i;
             double distance = geometry.values[data];
             if (distance <= 0.0) continue;
             energy *= traceEntityRay(
-                    packet.centerX, packet.centerY, packet.centerZ,
-                    dirs[i][0], dirs[i][1], dirs[i][2],
-                    energy, packet.energy
+                    packet.centerX,
+                    packet.centerY,
+                    packet.centerZ,
+                    dirs[i][0],
+                    dirs[i][1],
+                    dirs[i][2],
+                    energy
             );
             if (energy < MIN_ACTIVE_ENERGY) continue;
             diagnostics.attenuationCalls++;
-            energy *= sectorTransmittance(packet.energy, distance);
+            energy *= geometry.transmission[i];
             if (energy < MIN_ACTIVE_ENERGY) continue;
             appendCachedFaceExits(packet, geometry, i, energy);
         }
@@ -396,35 +396,8 @@ public class AdaptiveCube {
                 | ((long) z & 0x3FFFFFFL);
     }
 
-    private static double[] createAttenuationFactors() {
-        double[] factors = new double[ATTENUATION_SAMPLES];
-        for (int i = 0; i < factors.length; i++) {
-            double position = (i + 0.5) / ATTENUATION_SAMPLES;
-            factors[i] = SPREAD_FACTOR * position * position;
-        }
-        return factors;
-    }
-
-    private static double sectorTransmittance(double energy, double length) {
-        // Inside a cube of size <= 16, exp(-attenuation) rounds to 1.0
-        // for such energies; this also prevents overflow in intermediate products.
-        if (energy >= 1e24) return 1.0;
-        double step = length / ATTENUATION_SAMPLES;
-        double lengthSquared = length * length;
-        double energySquared = energy * energy;
-        double hundredEnergy = 100.0 * energy;
-        double inverseAttenuationSum = 0.0;
-
-        for (int i = 0; i < ATTENUATION_SAMPLES; i++) {
-            // q = 1 + SPREAD_FACTOR * distance^2, distance = (i+0.5)*step.
-            double q = 1.0 + ATTENUATION_FACTORS[i] * lengthSquared;
-            double qSquared = q * q;
-            double base = (energy + 10.0 * q) * (energySquared + 0.01 * qSquared);
-            // Algebraically equal to 1 / attenuationEnergy(energy / q).
-            // One division per sample instead of three; no numerical integration changes.
-            inverseAttenuationSum += q * base / (energy * (base + hundredEnergy * qSquared));
-        }
-        return Math.exp(-AIR_ATTENUATION * step * inverseAttenuationSum);
+    private static double sectorTransmittance(double length) {
+        return Math.exp(-AIR_ATTENUATION * length);
     }
 
     private static int expanded(int n) {
@@ -581,8 +554,10 @@ public class AdaptiveCube {
         oz = keepInside(oz, z);
         diagnostics.origins++;
         diagnostics.directions += count;
+        double normalizedEnergy =
+                packet.energy * originWeight / totalWeight;
         for (int i = 0; i < count; i++) {
-            double energy = packet.energy * originWeight * weights[i] / totalWeight;
+            double energy = normalizedEnergy * weights[i];
             if (energy < MIN_ACTIVE_ENERGY) continue;
             double ux = dirs[i][0], uy = dirs[i][1], uz = dirs[i][2];
             double tx = ux > 1e-12 ? (x + size - ox) / ux
@@ -595,12 +570,11 @@ public class AdaptiveCube {
             double distance = Math.min(tx, Math.min(ty, tz));
             if (!Double.isFinite(distance) || distance <= 0) continue;
             energy *= traceEntityRay(
-                    ox, oy, oz, ux, uy, uz,
-                    energy, packet.energy
+                    ox, oy, oz, ux, uy, uz, energy
             );
             if (energy < MIN_ACTIVE_ENERGY) continue;
             diagnostics.attenuationCalls++;
-            energy *= sectorTransmittance(packet.energy, distance);
+            energy *= sectorTransmittance(distance);
             if (energy < MIN_ACTIVE_ENERGY) continue;
             appendFaceExits(packet, face, ox + ux * distance,
                     oy + uy * distance, oz + uz * distance,
@@ -993,7 +967,7 @@ public class AdaptiveCube {
     private double traceEntityRay(
             double ox, double oy, double oz,
             double ux, double uy, double uz,
-            double rayEnergy, double packetEnergy
+            double rayEnergy
     ) {
         if (!hasEntityCells) {
             return 1.0;
@@ -1034,7 +1008,7 @@ public class AdaptiveCube {
             if (transmission < 1.0) {
                 double incident = rayEnergy
                         * remaining
-                        * sectorTransmittance(packetEnergy, entry);
+                        * sectorTransmittance(entry);
                 if (incident >= MIN_ACTIVE_ENERGY) {
                     entityCellEnergy[index] += incident;
                     entityLoss += incident * (1.0 - transmission);
