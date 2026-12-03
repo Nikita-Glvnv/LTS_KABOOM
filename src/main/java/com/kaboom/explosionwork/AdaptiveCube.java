@@ -15,7 +15,9 @@ public class AdaptiveCube {
     private double escapedEnergy;
     private double culledEnergy;
 
-    private static final double MIN_ACTIVE_ENERGY = 1e-5;
+    private static final double MIN_ACTIVE_ENERGY = 1e-3;
+    private static final double MIN_EXIT_ENERGY =
+            2.0 * MIN_ACTIVE_ENERGY;
     private static final double AIR_ATTENUATION =
             explosionstep.AIR_ATTENUATION;
     private static final double LOBE_POWER = 2.2;
@@ -438,7 +440,17 @@ public class AdaptiveCube {
         packet.exitCandidates++;
         preparedOutgoing += energy;
         diagnostics.rawExits++;
-        if (!rayScheduleReady) prepareRaySchedule(packet, arrival, spread);
+
+// Ни одна временная часть не преодолеет порог.
+        if (energy < MIN_EXIT_ENERGY) {
+            culledEnergy += energy;
+            diagnostics.culledEnergy += energy;
+            diagnostics.culledParts += 3;
+            return;
+        }
+
+        if (!rayScheduleReady)
+            prepareRaySchedule(packet, arrival, spread);
 
         double[] dir = dirs[direction];
         for (int part = 0; part < 3; part++) {

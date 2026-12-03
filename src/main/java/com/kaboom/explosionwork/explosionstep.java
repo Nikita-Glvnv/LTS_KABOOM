@@ -20,7 +20,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class explosionstep {
     private static final double MIN_ACTIVE_ENERGY = 1e-5;
-    static final double AIR_ATTENUATION = 0.01;
+    static final double AIR_ATTENUATION = 0.02;
     private static final double LOBE_POWER = 2.2;
     private static final double DIRECTION_MEMORY = 0.6;
     private static final double MAX_REFLECTION = 0.40;
