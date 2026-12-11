@@ -434,7 +434,7 @@ public class AdaptiveCube {
             // Сохраняем исходный порядок операций, включая округление double.
             double partArrival = Math.max(earliest, arrival + (part - 1) * spread);
             long tick = (long) Math.floor(partArrival);
-            if (tick < previousTick) tick = previousTick;
+            if (tick <= previousTick) tick = previousTick + 1;
             if (tick > packet.lastTick) packet.lastTick = tick;
             rayTicks[part] = tick;
             rayArrivals[part] = Math.max(partArrival, (double) tick);
@@ -616,6 +616,12 @@ public class AdaptiveCube {
         double lowerTotal =
                 diffuse * count + scale * minDirectedSum;
 
+        if (packet.energy < minPacketEnergy) {
+            diagnostics.weakPacketsSkipped++;
+            diagnostics.earlyWeakPacketsSkipped++;
+            return;
+        }
+
         if (packet.energy * upperWeight
                 < 0.99 * MIN_ACTIVE_ENERGY * lowerTotal) {
 
@@ -624,12 +630,6 @@ public class AdaptiveCube {
             return;
         }
         double total, maxWeight;
-
-        if (packet.energy < minPacketEnergy) {
-            diagnostics.weakPacketsSkipped++;
-            diagnostics.earlyWeakPacketsSkipped++;
-            return;
-        }
 
         if (k == 0.0) {
             Arrays.fill(weights, 1.0);
@@ -659,7 +659,10 @@ public class AdaptiveCube {
             return;
         }
         // Раньше Math.floor(packet.time) выполнялся для каждого выхода.
-        packet.earliestArrival = Math.floor(packet.time) + 1.0;
+        packet.earliestArrival = Math.max(
+                Math.floor(packet.time) + 1.0,
+                previousTick + 1.0
+        );
         double sx = Math.sqrt(Math.max(0, packet.varianceX));
         double sy = Math.sqrt(Math.max(0, packet.varianceY));
         double sz = Math.sqrt(Math.max(0, packet.varianceZ));
@@ -688,7 +691,7 @@ public class AdaptiveCube {
                   double mx, double my, double mz, double arrival);
     }
 
-    private void emitDue(long tick, EnergyOutput output) {
+    void emitDue(long tick, EnergyOutput output) {
         TickBucket due = scheduled.remove(tick);
         if (due == null) return;
         for (int i = 0; i < due.count; i++) {
@@ -715,20 +718,19 @@ public class AdaptiveCube {
         if (reusableBuckets.size() < MAX_REUSED_BUCKETS) reusableBuckets.addFirst(due);
     }
 
-    public void process(
+    int prepareTick(
             long tick,
-            EnergyOutput output,
             List<EntitySnapshot.Hitbox> hitboxes,
-            explosionstep.DamageSink damageSink,
+            boolean damageEnabled,
             explosionstep.WorldUpdateSink worldUpdateSink
-    ){
-        if (tick < 0 || output == null)
-            throw new IllegalArgumentException("Invalid process args");
+    ) {
+        if (tick < 0)
+            throw new IllegalArgumentException("Invalid tick");
         if (previousTick != Long.MIN_VALUE && tick != previousTick + 1)
             throw new IllegalStateException("AdaptiveCube requires consecutive ticks");
         previousTick = tick;
         int damageBoxCount = prepareEntityCells(
-                hitboxes, damageSink
+                hitboxes, damageEnabled
         );
         for (int i = incomingCount - 1; i >= 0; i--) {
             int p = i * INPUT_STRIDE, off = inputOffset[i] & 65535;
@@ -788,10 +790,22 @@ public class AdaptiveCube {
                 bucket(scratch.lastTick).completedPackets++;
             }
         }
-        applyEntityCellDamage(hitboxes, damageSink, damageBoxCount);
+        return damageBoxCount;
+    }
+
+    void finishTick(
+            List<EntitySnapshot.Hitbox> hitboxes,
+            explosionstep.DamageSink damageSink,
+            int damageBoxCount
+    ) {
+        applyEntityCellDamage(
+                hitboxes,
+                damageSink,
+                damageBoxCount
+        );
+
         hasEntityCells = false;
         incomingCount = 0;
-        emitDue(tick, output);
     }
 
     public boolean hasPending() { return activePackets != 0; }
@@ -928,12 +942,12 @@ public class AdaptiveCube {
     // Подготавливает клетки с сущностями, не обращаясь к игровому миру.
     private int prepareEntityCells(
             List<EntitySnapshot.Hitbox> hitboxes,
-            explosionstep.DamageSink damageSink
+            boolean damageEnabled
     ) {
         hasEntityCells = false;
 
         if (incomingCount == 0 || hitboxes == null
-                || hitboxes.isEmpty() || damageSink == null) {
+                || hitboxes.isEmpty() || !damageEnabled) {
             return 0;
         }
 

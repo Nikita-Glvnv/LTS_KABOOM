@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.UUID;
 import com.kaboom.server.DestroyApplyManager.WorldUpdateType;
 import java.util.concurrent.ThreadLocalRandom;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 
 public class explosionstep {
     static final double MIN_ACTIVE_ENERGY = 1e-3;
@@ -75,6 +76,9 @@ public class explosionstep {
     private final Long2ObjectOpenHashMap<AdaptiveCube> macroSixteen =
             new Long2ObjectOpenHashMap<>();
 
+    private final IntArrayList ordinaryCells =
+            new IntArrayList();
+
     static double entityDamage(double energy) {
         if (energy <= 0.0) {
             return 0.0;
@@ -103,8 +107,6 @@ public class explosionstep {
 
     private long lastEntitySection = Long.MIN_VALUE;
     private List<EntitySnapshot.Hitbox> lastSectionHitboxes;
-
-    private boolean handedToMacro;
 
     private long macroReceivedCells;
 
@@ -894,8 +896,20 @@ public class explosionstep {
             return;
         }
 
-        pending[(int) (((long) arrival) % RING_SIZE)].add(
-                source, target, e, mx, my, mz, arrival
+        long tick = (long) Math.floor(arrival);
+
+        if (tick <= currentTick
+                || tick >= currentTick + RING_SIZE) {
+            throw new IllegalStateException(
+                    "Invalid ordinary wave arrival: "
+                            + arrival
+                            + ", currentTick=" + currentTick
+            );
+        }
+
+        pending[(int) (tick % RING_SIZE)].add(
+                source, target,
+                e, mx, my, mz, arrival
         );
     }
 
@@ -904,7 +918,6 @@ public class explosionstep {
             int c,
             SnapshotManager snapshots
     ) {
-        handedToMacro = false;
         double incident = b.energy[c];
         processedUpdateType = null;
 
@@ -918,61 +931,6 @@ public class explosionstep {
         int y = unpackY(pos);
         int z = unpackZ(pos);
 
-        if (ENABLE_ADAPTIVE_CUBES) {
-
-            // Находим самую большую полностью
-            // воздушную область, содержащую ячейку.
-            if (!isCachedAir(x, y, z)) {
-                if (!snapshots.getAirRegionIfReady(
-                        x, y, z, cachedAirRegion
-                )) {
-                    cachedAirRegion.size = 0;
-                }
-            }
-
-            int cubeSize = cachedAirRegion.size;
-
-            // Малые области обрабатываются обычной физикой.
-            if (cubeSize == 8 || cubeSize == 16) {
-
-                Long2ObjectOpenHashMap<AdaptiveCube> cubes =
-                        cubeSize == 16
-                                ? macroSixteen
-                                : macroEight;
-
-                long key = pack(
-                        cachedAirRegion.x,
-                        cachedAirRegion.y,
-                        cachedAirRegion.z
-                );
-
-                AdaptiveCube cube = cubes.get(key);
-
-                if (cube == null) {
-                    cube = new AdaptiveCube(cachedAirRegion);
-                    cubes.put(key, cube);
-                }
-
-                double arrival = b.arrivalSum[c] / incident;
-
-                cube.receive(
-                        x, y, z,
-                        incident,
-                        b.momentX[c],
-                        b.momentY[c],
-                        b.momentZ[c],
-                        arrival
-                );
-                handedToMacro = true;
-
-                macroReceivedCells++;
-
-                // Энергия передана макрокубу.
-                // Обычная физика эту ячейку
-                // повторно не обрабатывает.
-                return true;
-            }
-        }
         double transmission = entityTransmission(x, y, z);
 
         boolean wall;
@@ -1042,8 +1000,9 @@ public class explosionstep {
 
                 absorbed += incident * reflect * (1.0 - transmission);
 
-                double meanArrival =
-                        b.arrivalSum[c] / incident;
+                double meanArrival = arrivalWithinTick(
+                        b.arrivalSum[c] / incident
+                );
 
                 for (int link = b.firstLink[c];
                      link != -1;
@@ -1200,7 +1159,9 @@ public class explosionstep {
             return true;
         }
 
-        double meanArrival = b.arrivalSum[c] / incident;
+        double meanArrival = arrivalWithinTick(
+                b.arrivalSum[c] / incident
+        );
         double invWeight = 1.0 / totalWeight;
 
         // Затухание рассчитывается лишь для трёх расстояний.
@@ -1387,11 +1348,32 @@ public class explosionstep {
 
         activateDistant();
 
-        // Сначала выпускаем готовые передачи
-// из макрокубов в текущий WaveBucket.
+// ФАЗА 1. Получение всей энергии текущего тика.
+
+        adaptivePendingExitsThisStep = 0;
+        adaptivePendingPacketsThisStep = 0;
+
         if (ENABLE_ADAPTIVE_CUBES) {
-            adaptivePendingExitsThisStep = 0;
-            adaptivePendingPacketsThisStep = 0;
+            releaseMacroCubes(macroEight, 8);
+            releaseMacroCubes(macroSixteen, 16);
+        }
+
+        deferredLastStep = 0;
+        cellsLastStep = 0;
+        prefetchedSections.clear();
+
+        resumeWaitingCells(snapshots);
+        prefetchPending(snapshots);
+
+        WaveBucket bucket = currentBucket();
+
+// ФАЗА 2. Распределение входящей энергии.
+
+        distributeCells(bucket, snapshots);
+
+// ФАЗА 3. Расчёт макрокубов.
+
+        if (ENABLE_ADAPTIVE_CUBES) {
             processMacroCubes(macroEight);
             processMacroCubes(macroSixteen);
 
@@ -1404,40 +1386,35 @@ public class explosionstep {
                     adaptiveMaxPendingPackets,
                     adaptivePendingPacketsThisStep
             );
-
         }
 
-        deferredLastStep = 0;
-        cellsLastStep = 0;
-        prefetchedSections.clear();
+// ФАЗА 4. Расчёт обычных клеток.
 
-        resumeWaitingCells(snapshots);
+        cachedAirRegion.size = 0;
 
-        prefetchPending(snapshots);
-        // Запрашиваем секции до начала расчёта.
+        while (nextCell < ordinaryCells.size()) {
 
-        WaveBucket bucket = currentBucket();
+            int cell = ordinaryCells.getInt(nextCell);
 
-        while (nextCell < bucket.cellCount) {
-
-            if (!processCell(bucket, nextCell, snapshots)) {
-
-                parkCell(bucket, nextCell);
+            if (!processCell(bucket, cell, snapshots)) {
+                parkCell(bucket, cell);
                 deferredLastStep++;
-
-            } else if (!handedToMacro) {
-
-                damageCell(bucket, nextCell);
-                emitCellUpdate(bucket, nextCell);
+            } else {
+                damageCell(bucket, cell);
+                emitCellUpdate(bucket, cell);
             }
 
             nextCell++;
         }
+
+// ФАЗА 5. Завершение физического шага.
+
         cellsLastStep = bucket.cellCount;
+
+        ordinaryCells.clear();
+
         finishTick();
 
-        // Запрашиваем секции для новых передач,
-        // созданных только что завершённым шагом.
         prefetchPending(snapshots);
 
         awaitingDestructionApply = !destroyed.isEmpty();
@@ -1794,12 +1771,17 @@ public class explosionstep {
                             cube.getZ()
                     );
 
-            cube.process(
+            int damageBoxCount = cube.prepareTick(
                     currentTick,
-                    this::emitAt,
+                    hitboxes,
+                    damageSink != null,
+                    worldUpdateSink
+            );
+
+            cube.finishTick(
                     hitboxes,
                     damageSink,
-                    worldUpdateSink
+                    damageBoxCount
             );
 
             long durationNs = System.nanoTime() - startNs;
@@ -2084,5 +2066,120 @@ public class explosionstep {
         }
 
         return transmission;
+    }
+
+    private boolean transferToMacro(
+            WaveBucket bucket,
+            int cell,
+            SnapshotManager snapshots
+    ) {
+        if (!ENABLE_ADAPTIVE_CUBES) {
+            return false;
+        }
+
+        double energy = bucket.energy[cell];
+
+        if (energy <= 0.0) {
+            return false;
+        }
+
+        long pos = bucket.position[cell];
+
+        int x = unpackX(pos);
+        int y = unpackY(pos);
+        int z = unpackZ(pos);
+
+        if (!isCachedAir(x, y, z)) {
+            if (!snapshots.getAirRegionIfReady(
+                    x, y, z, cachedAirRegion
+            )) {
+                cachedAirRegion.size = 0;
+            }
+        }
+
+        int cubeSize = cachedAirRegion.size;
+
+        if (cubeSize != 8 && cubeSize != 16) {
+            return false;
+        }
+
+        Long2ObjectOpenHashMap<AdaptiveCube> cubes =
+                cubeSize == 16 ? macroSixteen : macroEight;
+
+        long key = pack(
+                cachedAirRegion.x,
+                cachedAirRegion.y,
+                cachedAirRegion.z
+        );
+
+        AdaptiveCube cube = cubes.get(key);
+
+        if (cube == null) {
+            cube = new AdaptiveCube(cachedAirRegion);
+            cubes.put(key, cube);
+        }
+
+        cube.receive(
+                x, y, z,
+                energy,
+                bucket.momentX[cell],
+                bucket.momentY[cell],
+                bucket.momentZ[cell],
+                arrivalWithinTick(
+                        bucket.arrivalSum[cell] / energy
+                )
+        );
+
+        macroReceivedCells++;
+
+        return true;
+    }
+
+    private void distributeCells(
+            WaveBucket bucket,
+            SnapshotManager snapshots
+    ) {
+        ordinaryCells.clear();
+
+        for (int c = 0; c < bucket.cellCount; c++) {
+            if (!transferToMacro(bucket, c, snapshots)) {
+                ordinaryCells.add(c);
+            }
+        }
+    }
+
+    private double arrivalWithinTick(double arrival) {
+        return Math.max(
+                (double) currentTick,
+                Math.min(
+                        arrival,
+                        Math.nextDown((double) currentTick + 1.0)
+                )
+        );
+    }
+
+    private void releaseMacroCubes(
+            Long2ObjectOpenHashMap<AdaptiveCube> cubes,
+            int size
+    ) {
+        if (cubes.isEmpty()) {
+            return;
+        }
+
+        long startNs = System.nanoTime();
+
+        for (AdaptiveCube cube : cubes.values()) {
+            cube.emitDue(currentTick, this::emitAt);
+        }
+
+        long durationNs = System.nanoTime() - startNs;
+
+        adaptiveCubeTimeNs += durationNs;
+
+        if (size == 8) {
+            adaptive8TimeNs += durationNs;
+        } else {
+            adaptive16TimeNs += durationNs;
+        }
     }
 }
