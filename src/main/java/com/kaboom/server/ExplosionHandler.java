@@ -8,9 +8,18 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.world.WorldEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import com.kaboom.Kaboom;
-import com.kaboom.server.ChunkLoadingManager;
-import com.kaboom.server.DestroyApplyManager;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.monster.EntityCreeper;
+import net.minecraft.entity.item.EntityTNTPrimed;
+import net.minecraft.world.Explosion;
+import net.minecraft.util.math.Vec3d;
+
+import net.minecraftforge.event.world.ExplosionEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
+import net.minecraftforge.fml.common.ObfuscationReflectionHelper;
+
+import java.lang.reflect.Field;
 
 import static com.kaboom.ModLogger.LOGGER;
 
@@ -18,6 +27,62 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class ExplosionHandler {
+    //рофляночка
+    private static final int CREEPER_ENERGY = 700;
+    private static final int TNT_ENERGY = 1500;
+
+    private static final Field EXPLODER_FIELD =
+            ObfuscationReflectionHelper.findField(
+                    Explosion.class,
+                    "field_77283_e"
+            );
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onExplosionStart(ExplosionEvent.Start event) {
+
+        if (!(event.getWorld() instanceof WorldServer)) {
+            return;
+        }
+
+        Explosion explosion = event.getExplosion();
+
+        Entity source;
+
+        try {
+            source = (Entity) EXPLODER_FIELD.get(explosion);
+        } catch (IllegalAccessException e) {
+            LOGGER.error("Failed to get explosion source", e);
+            return;
+        }
+
+        int energy;
+
+        if (source instanceof EntityCreeper) {
+            energy = CREEPER_ENERGY;
+        } else if (source instanceof EntityTNTPrimed) {
+            energy = TNT_ENERGY;
+        } else {
+            return;
+        }
+
+        Vec3d center = explosion.getPosition();
+
+        BlockPos pos = new BlockPos(
+                center.x,
+                center.y,
+                center.z
+        );
+
+        explode(
+                (WorldServer) event.getWorld(),
+                pos,
+                energy
+        );
+
+        event.setCanceled(true);
+    }
+
+    //конец рофляночки
 
     private final Map<Integer, DimensionWorker> dimensionWorkers =
             new HashMap<>();
