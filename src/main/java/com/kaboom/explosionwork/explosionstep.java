@@ -19,9 +19,9 @@ import com.kaboom.server.DestroyApplyManager.WorldUpdateType;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class explosionstep {
-    private static final double MIN_ACTIVE_ENERGY = 1e-5;
+    static final double MIN_ACTIVE_ENERGY = 1e-3;
     static final double AIR_ATTENUATION = 0.02;
-    private static final double LOBE_POWER = 2.2;
+    static final double LOBE_POWER = 2.2;
     private static final double DIRECTION_MEMORY = 0.6;
     private static final double MAX_REFLECTION = 0.40;
     private static final double HARDNESS_SCALE = 5.0;
@@ -1885,6 +1885,11 @@ public class explosionstep {
                         + ", received=" + adaptiveDiagnostics.received
                         + ", prepared=" + adaptiveDiagnostics.prepared
                         + ", completed=" + adaptiveDiagnostics.completed
+                        + ", weakPacketsSkipped="
+                        + adaptiveDiagnostics.weakPacketsSkipped
+
+                        + ", earlyWeakPacketsSkipped="
+                        + adaptiveDiagnostics.earlyWeakPacketsSkipped
 
                         + ", origins=" + adaptiveDiagnostics.origins
                         + ", directions=" + adaptiveDiagnostics.directions

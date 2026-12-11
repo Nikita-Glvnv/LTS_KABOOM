@@ -61,6 +61,10 @@ dependencies {
     // The userdev artifact is a special name and will get all sorts of transformations applied to it.
     minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2859'
 
+    implementation fg.deobf("net.minecraftforge:mergetool:0.2.3.3:forge") {
+        force = true
+    }
+
     // You may put jars on which you depend on in ./libs or you may define them like so..
     // compile "some.group:artifact:version:classifier"
     // compile "some.group:artifact:version"
@@ -119,4 +123,8 @@ sourceSets {
     main {
         output.resourcesDir = output.classesDir
     }
+}
+
+tasks.withType(JavaCompile) {
+    options.encoding = 'UTF-8'
 }

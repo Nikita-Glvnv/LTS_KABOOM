@@ -15,12 +15,14 @@ public class AdaptiveCube {
     private double escapedEnergy;
     private double culledEnergy;
 
-    private static final double MIN_ACTIVE_ENERGY = 1e-3;
+    private static final double MIN_ACTIVE_ENERGY =
+            explosionstep.MIN_ACTIVE_ENERGY;
     private static final double MIN_EXIT_ENERGY =
             2.0 * MIN_ACTIVE_ENERGY;
     private static final double AIR_ATTENUATION =
             explosionstep.AIR_ATTENUATION;
-    private static final double LOBE_POWER = 2.2;
+    private static final double LOBE_POWER =
+            explosionstep.LOBE_POWER;
     private static final double GOLDEN_ANGLE = Math.PI * (3.0 - Math.sqrt(5.0));
     private static final double[][][] DIRECTIONS = createDirections();
     private static final GeometryTable[] GEOMETRY_TABLES = createGeometryTables();
@@ -28,10 +30,14 @@ public class AdaptiveCube {
     private double[] entityCellEnergy;
     private double[] entityCellTransmission;
     private boolean hasEntityCells;
+    private static final double[] MIN_DIRECTED_SUMS =
+            createMinDirectedSums();
 
     // Не обращается к WorldServer: получает данные только через receive().
     private final int x, y, z, size;
     private final int count;
+    private final double minDirectedSum;
+    private final double minPacketEnergy;
     private final double[][] dirs;
     private final double[] weights;
     private final GeometryTable geometryTable;
@@ -151,6 +157,11 @@ public class AdaptiveCube {
         this.z = z;
         this.size = size;
         count = size <= 2 ? 32 : size <= 4 ? 64 : size <= 8 ? 128 : 256;
+        minDirectedSum =
+                MIN_DIRECTED_SUMS[Integer.numberOfTrailingZeros(count) - 5];
+
+        minPacketEnergy =
+                0.99 * MIN_ACTIVE_ENERGY * minDirectedSum;
         dirs = DIRECTIONS[Integer.numberOfTrailingZeros(count) - 5];
         weights = new double[count];
 
@@ -598,7 +609,27 @@ public class AdaptiveCube {
         double px = packet.momentX, py = packet.momentY, pz = packet.momentZ;
         double m = Math.sqrt(px * px + py * py + pz * pz);
         double k = Math.min(1.0, m / packet.energy);
+        double diffuse = 1.0 - k;
+        double scale = 2.0 * (LOBE_POWER + 1.0) * k;
+
+        double upperWeight = diffuse + scale;
+        double lowerTotal =
+                diffuse * count + scale * minDirectedSum;
+
+        if (packet.energy * upperWeight
+                < 0.99 * MIN_ACTIVE_ENERGY * lowerTotal) {
+
+            diagnostics.weakPacketsSkipped++;
+            diagnostics.earlyWeakPacketsSkipped++;
+            return;
+        }
         double total, maxWeight;
+
+        if (packet.energy < minPacketEnergy) {
+            diagnostics.weakPacketsSkipped++;
+            diagnostics.earlyWeakPacketsSkipped++;
+            return;
+        }
 
         if (k == 0.0) {
             Arrays.fill(weights, 1.0);
@@ -610,12 +641,10 @@ public class AdaptiveCube {
             double vz = m > 1e-15 ? pz / m : 0;
             total = 0;
             maxWeight = 0;
-            double scale = 2.0 * (LOBE_POWER + 1.0) * k;
             for (int i = 0; i < count; i++) {
                 double[] dir = dirs[i];
                 double dot = dir[0] * vx + dir[1] * vy + dir[2] * vz;
                 double directed = dot > 0 ? scale * Math.pow(dot, LOBE_POWER) : 0.0;
-                double diffuse = 1.0 - k;
                 weights[i] = diffuse + directed;
                 total += weights[i];
                 if (weights[i] > maxWeight) maxWeight = weights[i];
@@ -849,6 +878,7 @@ public class AdaptiveCube {
         public double emittedEnergy;
         public double culledEnergy;
         public double escapedEnergy;
+        public long earlyWeakPacketsSkipped;
 
         public void add(Diagnostics other) {
             received += other.received;
@@ -876,6 +906,7 @@ public class AdaptiveCube {
             emittedEnergy += other.emittedEnergy;
             culledEnergy += other.culledEnergy;
             escapedEnergy += other.escapedEnergy;
+            earlyWeakPacketsSkipped += other.earlyWeakPacketsSkipped;
         }
 
         public void reset() {
@@ -889,6 +920,7 @@ public class AdaptiveCube {
             prepareNs = maxPrepareNs = maxExitsPerPacket = 0;
             receivedEnergy = generatedEnergy = 0.0;
             emittedEnergy = culledEnergy = escapedEnergy = 0.0;
+            earlyWeakPacketsSkipped = 0;
         }
     }
 
@@ -1112,6 +1144,47 @@ public class AdaptiveCube {
         );
 
         return Math.max(0, end - first);
+    }
+
+    private static double[] createMinDirectedSums() {
+        double[] result = new double[DIRECTIONS.length];
+
+        for (int level = 0; level < DIRECTIONS.length; level++) {
+            double[][] dirs = DIRECTIONS[level];
+            int half = dirs.length / 2;
+
+            double xx = 0, yy = 0, zz = 0;
+            double xy = 0, xz = 0, yz = 0;
+
+            for (int i = 0; i < half; i++) {
+                double x = dirs[i][0];
+                double y = dirs[i][1];
+                double z = dirs[i][2];
+
+                xx += x * x;
+                yy += y * y;
+                zz += z * z;
+
+                xy += x * y;
+                xz += x * z;
+                yz += y * z;
+            }
+
+            double lower = Math.min(
+                    xx - Math.abs(xy) - Math.abs(xz),
+                    Math.min(
+                            yy - Math.abs(xy) - Math.abs(yz),
+                            zz - Math.abs(xz) - Math.abs(yz)
+                    )
+            );
+
+            result[level] = half * Math.pow(
+                    Math.max(0.0, lower) / half,
+                    LOBE_POWER * 0.5
+            );
+        }
+
+        return result;
     }
 
 }
